@@ -20,6 +20,7 @@ tidy — each in its own folder with its own README.
 
 | Tool | What it does |
 |---|---|
+| [Drive Backup](Tools/Drive%20Backup/) | Keeps a copy of the external drive you work off on a second drive, automatically, whenever both are plugged in. Never deletes: changed and removed files go to a dated history folder on the backup drive. macOS, no installs beyond Apple's command line tools. |
 | [Working Folders](Tools/Working%20Folders/) | One‑click Finder‑sidebar access to the folders you're working on right now — a small "shelf" of aliases you pin once, instead of fighting Finder tags that Dropbox won't sync. macOS, no installs. |
 
 ## Downloads
