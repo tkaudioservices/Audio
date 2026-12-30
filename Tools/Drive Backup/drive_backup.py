@@ -122,20 +122,36 @@ def save_json(path, data):
 
 # ---------------------------------------------------------------------------- volumes
 
-def volume_uuid(path):
-    try:
-        out = subprocess.run(["/usr/sbin/diskutil", "info", "-plist", path],
-                             capture_output=True, timeout=30)
-        if out.returncode != 0:
-            return None
-        return plistlib.loads(out.stdout).get("VolumeUUID")
-    except Exception:
-        return None
+def volume_uuid(path, tries=3):
+    """The volume's UUID, or None if diskutil couldn't say (it can stall while a drive is busy)."""
+    for attempt in range(tries):
+        why = None
+        try:
+            out = subprocess.run(["/usr/sbin/diskutil", "info", "-plist", path],
+                                 capture_output=True, timeout=60)
+            if out.returncode == 0:
+                uuid = plistlib.loads(out.stdout).get("VolumeUUID")
+                if uuid:
+                    return uuid
+                why = "no VolumeUUID in its answer"
+            else:
+                why = "exit code %d" % out.returncode
+        except subprocess.TimeoutExpired:
+            why = "no answer in 60 s"
+        except Exception as e:
+            why = str(e)
+        log.warning("diskutil couldn't identify %s (%s), try %d of %d", path, why, attempt + 1, tries)
+        if attempt + 1 < tries:
+            time.sleep(10)
+    return None
 
 
 def find_volume(name, uuid):
-    """Return (mount point or None, True if a drive with this name is there but isn't ours)."""
-    impostor = False
+    """Return (mount point or None, problem).
+
+    problem is None, "other" (a drive with this name is there but it isn't ours), or
+    "unchecked" (a drive with this name is there but diskutil couldn't say which it is)."""
+    problem = None
     candidates = ["/Volumes/" + name]
     try:
         # A second drive with the same name mounts as "Name 1"
@@ -145,10 +161,14 @@ def find_volume(name, uuid):
         pass
     for p in candidates:
         if os.path.ismount(p):
-            if volume_uuid(p) == uuid:
-                return p, False
-            impostor = True
-    return None, impostor
+            found = volume_uuid(p)
+            if found == uuid:
+                return p, None
+            if found is None:
+                problem = problem or "unchecked"
+            else:
+                problem = "other"
+    return None, problem
 
 
 # ---------------------------------------------------------------------------- copying
@@ -350,17 +370,23 @@ def back_up(pair, args, state):
     pstate = state.setdefault(label, {})
     notify_on = args.notify
 
-    src, src_wrong = find_volume(name, pair["source_uuid"])
-    dst, dst_wrong = find_volume(dest_name, pair["dest_uuid"])
+    src, src_problem = find_volume(name, pair["source_uuid"])
+    dst, dst_problem = find_volume(dest_name, pair["dest_uuid"])
     now = time.time()
     if dst:
         new_connection = now - pstate.get("dest_seen", 0) > NEW_CONNECTION_GAP
         pstate["dest_seen"] = now
-    for vol, wrong in ((name, src_wrong), (dest_name, dst_wrong)):
-        if wrong and now - pstate.get("impostor_told", 0) > 6 * 3600:
-            notify(notify_on, "A drive called %s is connected, but it isn't the %s this backup was "
-                              "set up for, so nothing was copied." % (vol, vol))
-            pstate["impostor_told"] = now
+    for vol, problem in ((name, src_problem), (dest_name, dst_problem)):
+        if problem == "other":
+            log.warning("%s is connected but isn't the %s this backup was set up for", vol, vol)
+            if now - pstate.get("impostor_told", 0) > 6 * 3600:
+                notify(notify_on, "A drive called %s is connected, but it isn't the %s this backup "
+                                  "was set up for, so nothing was copied." % (vol, vol))
+                pstate["impostor_told"] = now
+        elif problem == "unchecked":
+            # Not worth a notice: it happens while a drive is busy, and the next run tries again
+            log.warning("%s: couldn't check which drive %s is, so nothing was copied; "
+                        "trying again next time", label, vol)
     if not (src and dst):
         return 0
 
